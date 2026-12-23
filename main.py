@@ -19,6 +19,7 @@ import os
 import re
 import sys
 import threading
+import time
 import keyboard
 import mss
 import pyautogui
@@ -48,15 +49,15 @@ GOOGLE_KEYS = [
 OPENROUTER_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 GROQ_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 
-# Orden optimizado para máxima velocidad (<2.5s) y precisión
-# Tupla: (nombre_modelo, usar_json_schema, desactivar_thinking)
+# Orden optimizado: rapidez (~3s) + razonamiento experto (programación, imágenes, matemáticas)
+# Tupla: (nombre_modelo, usar_json_schema, thinking_budget_o_None)
 MODELOS_GOOGLE = [
-    ("gemini-3-flash-preview", True, True),
-    ("gemini-3.1-flash-lite-preview", True, True),
-    ("gemini-flash-lite-latest", True, False),
-    ("gemma-4-26b-a4b-it", False, False),
-    ("gemma-4-31b-it", False, False),
-    ("gemini-flash-latest", True, True),
+    ("gemini-3-flash-preview", True, 512),
+    ("gemini-3.1-flash-lite-preview", True, 512),
+    ("gemini-flash-lite-latest", True, None),
+    ("gemma-4-26b-a4b-it", False, None),
+    ("gemma-4-31b-it", False, None),
+    ("gemini-flash-latest", True, 512),
 ]
 
 MODELOS_OPENROUTER_GRATIS = [
@@ -79,31 +80,44 @@ MODELOS_POLLINATIONS_GRATIS = [
 ]
 
 PROMPT_EXPERTO = (
-    "Analiza la pregunta, imágenes, fórmulas y opciones en pantalla con precisión experta. "
-    "Elige la ÚNICA respuesta correcta y responde SOLO con el JSON de sus coordenadas "
-    "(escala 0 a 1000 sobre el botón/texto clickeable de la opción correcta): "
-    '{"xmin":0,"ymin":0,"xmax":0,"ymax":0}'
+    "Eres un experto en programación, matemáticas, lógica, ciencias e interpretación de imágenes "
+    "y diagramas. Lee con máxima atención la pregunta, código, gráficos y TODAS las alternativas "
+    "en pantalla y razona paso a paso internamente antes de responder.\n"
+    "- Si es de opción única (una sola respuesta / botón de radio), devuelve SOLO 1 caja en 'cajas'.\n"
+    "- Si es de selección múltiple (casillas/checkboxes o pide 'marca todas las correctas'), "
+    "devuelve TODAS las cajas correctas en 'cajas'.\n"
+    "Coordenadas normalizadas de 0 a 1000 sobre el botón, casilla o texto clickeable de cada opción correcta.\n"
+    'Responde ÚNICAMENTE con JSON válido: {"cajas":[{"xmin":0,"ymin":0,"xmax":0,"ymax":0}]}'
 )
 
 SCHEMA_GEMINI = {
     "type": "OBJECT",
     "properties": {
-        "xmin": {"type": "INTEGER"},
-        "ymin": {"type": "INTEGER"},
-        "xmax": {"type": "INTEGER"},
-        "ymax": {"type": "INTEGER"},
+        "cajas": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "xmin": {"type": "INTEGER"},
+                    "ymin": {"type": "INTEGER"},
+                    "xmax": {"type": "INTEGER"},
+                    "ymax": {"type": "INTEGER"},
+                },
+                "required": ["xmin", "ymin", "xmax", "ymax"],
+            },
+        }
     },
-    "required": ["xmin", "ymin", "xmax", "ymax"],
+    "required": ["cajas"],
 }
 
-# Clientes persistentes (Keep-Alive) con timeout de 12s (Google exige mínimo 10s)
+# Clientes persistentes (Keep-Alive) con timeout de 15s (Google exige mínimo 10s)
 CLIENTES_GOOGLE = []
 for _k in GOOGLE_KEYS:
     try:
         CLIENTES_GOOGLE.append(
             genai.Client(
                 api_key=_k,
-                http_options=types.HttpOptions(api_version="v1beta", timeout=12000),
+                http_options=types.HttpOptions(api_version="v1beta", timeout=15000),
             )
         )
     except Exception:
@@ -115,7 +129,9 @@ ocupado_lock = threading.Lock()
 ocupado = False
 
 
-def validar_coords(data: dict) -> dict | None:
+def validar_caja(data: dict) -> dict | None:
+    if not isinstance(data, dict):
+        return None
     try:
         xmin = float(data["xmin"])
         ymin = float(data["ymin"])
@@ -140,7 +156,23 @@ def validar_coords(data: dict) -> dict | None:
     return {"xmin": xmin, "ymin": ymin, "xmax": xmax, "ymax": ymax}
 
 
-def extraer_json(texto: str) -> dict | None:
+def extraer_cajas_desde_obj(obj) -> list[dict] | None:
+    if isinstance(obj, dict):
+        if "cajas" in obj and isinstance(obj["cajas"], list):
+            validas = [c for item in obj["cajas"] if (c := validar_caja(item))]
+            if validas:
+                return validas
+        unica = validar_caja(obj)
+        if unica:
+            return [unica]
+    elif isinstance(obj, list):
+        validas = [c for item in obj if (c := validar_caja(item))]
+        if validas:
+            return validas
+    return None
+
+
+def extraer_cajas(texto: str) -> list[dict] | None:
     if not texto:
         return None
 
@@ -150,21 +182,19 @@ def extraer_json(texto: str) -> dict | None:
 
     try:
         parsed = json.loads(limpio)
-        if isinstance(parsed, dict):
-            res = validar_coords(parsed)
-            if res:
-                return res
+        res = extraer_cajas_desde_obj(parsed)
+        if res:
+            return res
     except Exception:
         pass
 
     decoder = json.JSONDecoder()
-    for match in re.finditer(r"\{", limpio):
+    for match in re.finditer(r"[\{\[]", limpio):
         try:
             obj, _ = decoder.raw_decode(limpio[match.start():])
-            if isinstance(obj, dict):
-                res = validar_coords(obj)
-                if res:
-                    return res
+            res = extraer_cajas_desde_obj(obj)
+            if res:
+                return res
         except Exception:
             continue
 
@@ -174,12 +204,14 @@ def extraer_json(texto: str) -> dict | None:
         if m:
             claves[k] = float(m.group(1))
     if len(claves) == 4:
-        return validar_coords(claves)
+        unica = validar_caja(claves)
+        if unica:
+            return [unica]
 
     return None
 
 
-def comprimir_jpeg(img: Image.Image, max_ancho: int = 1024, quality: int = 70) -> bytes:
+def comprimir_jpeg(img: Image.Image, max_ancho: int = 1280, quality: int = 78) -> bytes:
     if img.width > max_ancho:
         ratio = max_ancho / img.width
         nuevo_alto = max(1, int(img.height * ratio))
@@ -195,8 +227,8 @@ def consultar_openai_compatible(
     modelo: str,
     img_b64: str,
     extra_headers: dict | None = None,
-    timeout: int = 7,
-) -> dict | None:
+    timeout: int = 10,
+) -> list[dict] | None:
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -222,32 +254,34 @@ def consultar_openai_compatible(
     r = SESION_HTTP.post(url, headers=headers, json=payload, timeout=timeout)
     r.raise_for_status()
     content = r.json()["choices"][0]["message"]["content"]
-    return extraer_json(content)
+    return extraer_cajas(content)
 
 
-def consultar_ia(img: Image.Image) -> dict | None:
-    jpeg_bytes = comprimir_jpeg(img, max_ancho=1024, quality=70)
+def consultar_ia(img: Image.Image) -> list[dict] | None:
+    jpeg_bytes = comprimir_jpeg(img, max_ancho=1280, quality=78)
     img_part = types.Part.from_bytes(data=jpeg_bytes, mime_type="image/jpeg")
 
-    # 1. Google AI Studio ultra rápido (~2s con JPEG ligero y sin thinking)
+    # 1. Google AI Studio (rápido + razonamiento experto en programación/imágenes/matemáticas)
     for client in CLIENTES_GOOGLE:
-        for modelo, usar_schema, sin_thinking in MODELOS_GOOGLE:
+        for modelo, usar_schema, thinking_budget in MODELOS_GOOGLE:
             try:
                 cfg_kwargs = {"temperature": 0.0}
                 if usar_schema:
                     cfg_kwargs["response_mime_type"] = "application/json"
                     cfg_kwargs["response_schema"] = SCHEMA_GEMINI
-                if sin_thinking:
-                    cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+                if thinking_budget is not None:
+                    cfg_kwargs["thinking_config"] = types.ThinkingConfig(
+                        thinking_budget=thinking_budget
+                    )
 
                 res = client.models.generate_content(
                     model=modelo,
                     contents=[img_part, PROMPT_EXPERTO],
                     config=types.GenerateContentConfig(**cfg_kwargs),
                 )
-                data = extraer_json(res.text)
-                if data:
-                    return data
+                cajas = extraer_cajas(res.text)
+                if cajas:
+                    return cajas
             except Exception:
                 continue
 
@@ -261,16 +295,16 @@ def consultar_ia(img: Image.Image) -> dict | None:
         }
         for modelo in MODELOS_OPENROUTER_GRATIS:
             try:
-                data = consultar_openai_compatible(
+                cajas = consultar_openai_compatible(
                     "https://openrouter.ai/api/v1/chat/completions",
                     OPENROUTER_KEY,
                     modelo,
                     img_b64,
                     extra_headers=or_headers,
-                    timeout=7,
+                    timeout=10,
                 )
-                if data:
-                    return data
+                if cajas:
+                    return cajas
             except Exception:
                 continue
 
@@ -278,15 +312,15 @@ def consultar_ia(img: Image.Image) -> dict | None:
     if GROQ_KEY:
         for modelo in MODELOS_GROQ_GRATIS:
             try:
-                data = consultar_openai_compatible(
+                cajas = consultar_openai_compatible(
                     "https://api.groq.com/openai/v1/chat/completions",
                     GROQ_KEY,
                     modelo,
                     img_b64,
-                    timeout=7,
+                    timeout=10,
                 )
-                if data:
-                    return data
+                if cajas:
+                    return cajas
             except Exception:
                 continue
 
@@ -296,15 +330,15 @@ def consultar_ia(img: Image.Image) -> dict | None:
     if len(img_b64_small) < 14000:
         for modelo in MODELOS_POLLINATIONS_GRATIS:
             try:
-                data = consultar_openai_compatible(
+                cajas = consultar_openai_compatible(
                     "https://text.pollinations.ai/openai",
                     None,
                     modelo,
                     img_b64_small,
-                    timeout=8,
+                    timeout=10,
                 )
-                if data:
-                    return data
+                if cajas:
+                    return cajas
             except Exception:
                 continue
 
@@ -335,11 +369,14 @@ def _ejecutar_resolucion() -> None:
             raw = sct.grab(mon)
             img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
 
-        data = consultar_ia(img)
-        if data:
-            x = int(mon["left"] + ((data["xmin"] + data["xmax"]) / 2.0) / 1000.0 * mon["width"])
-            y = int(mon["top"] + ((data["ymin"] + data["ymax"]) / 2.0) / 1000.0 * mon["height"])
-            pyautogui.click(x, y)
+        cajas = consultar_ia(img)
+        if cajas:
+            for idx, data in enumerate(cajas):
+                x = int(mon["left"] + ((data["xmin"] + data["xmax"]) / 2.0) / 1000.0 * mon["width"])
+                y = int(mon["top"] + ((data["ymin"] + data["ymax"]) / 2.0) / 1000.0 * mon["height"])
+                pyautogui.click(x, y)
+                if idx + 1 < len(cajas):
+                    time.sleep(0.15)
     except Exception:
         pass
     finally:
@@ -360,9 +397,9 @@ def resolver() -> None:
 
 
 def main() -> None:
+    keyboard.add_hotkey("f8", resolver)
     keyboard.add_hotkey("alt+q", resolver)
     keyboard.add_hotkey("alt+t", resolver)
-    keyboard.add_hotkey("f8", resolver)
     keyboard.wait("alt+x")
     sys.exit(0)
 
