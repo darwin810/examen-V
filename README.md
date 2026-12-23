@@ -23,7 +23,7 @@ Get-CimInstance Win32_Process -Filter "Name='uv.exe' OR Name='python.exe'" | Whe
 - **Respaldo automático multi-IA**:
   1. **Google Gemini**: `gemini-3-flash-preview` → `gemini-3.1-flash-lite-preview` → `gemini-flash-lite-latest` → `gemini-flash-latest`
   2. **Google Gemma 4** (usa la misma llave): `gemma-4-26b-a4b-it` → `gemma-4-31b-it`
-  3. **OpenRouter gratis** (opcional con `OPENROUTER_API_KEY`): `gemma-4-26b-a4b-it:free`, `gemma-4-31b-it:free`, `nemotron-3.5-super-vl:free`, `nemotron-3-nano-omni-30b-a3b-reasoning:free`, `particle-1:free`, `openrouter/free`
+  3. **OpenRouter gratis** (opcional con `OPENROUTER_API_KEY`): `nvidia/nemotron-3.5-super-vl:free` (con razonamiento), `google/gemma-4-26b-a4b-it:free`, `google/gemma-4-31b-it:free`, `baidu/ernie-5.5-flash-preview:free`, `nvidia/nemotron-3.5-lightning:free`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`, `particle-ai/particle-1:free`, `openrouter/free`
   4. **Groq gratis** (opcional con `GROQ_API_KEY`): `llama-4-scout` → `llama-4-maverick`
   5. **Pollinations AI** (sin clave, respaldo de emergencia): `openai` → `gemini`
 

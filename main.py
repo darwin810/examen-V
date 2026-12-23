@@ -61,9 +61,11 @@ MODELOS_GOOGLE = [
 ]
 
 MODELOS_OPENROUTER_GRATIS = [
+    "nvidia/nemotron-3.5-super-vl:free",
     "google/gemma-4-26b-a4b-it:free",
     "google/gemma-4-31b-it:free",
-    "nvidia/nemotron-3.5-super-vl:free",
+    "baidu/ernie-5.5-flash-preview:free",
+    "nvidia/nemotron-3.5-lightning:free",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
     "particle-ai/particle-1:free",
     "openrouter/free",
@@ -227,6 +229,7 @@ def consultar_openai_compatible(
     modelo: str,
     img_b64: str,
     extra_headers: dict | None = None,
+    extra_payload: dict | None = None,
     timeout: int = 10,
 ) -> list[dict] | None:
     headers = {"Content-Type": "application/json"}
@@ -251,6 +254,8 @@ def consultar_openai_compatible(
             }
         ],
     }
+    if extra_payload:
+        payload.update(extra_payload)
     r = SESION_HTTP.post(url, headers=headers, json=payload, timeout=timeout)
     r.raise_for_status()
     content = r.json()["choices"][0]["message"]["content"]
@@ -295,13 +300,19 @@ def consultar_ia(img: Image.Image) -> list[dict] | None:
         }
         for modelo in MODELOS_OPENROUTER_GRATIS:
             try:
+                extra_body = (
+                    {"reasoning": {"enabled": True}}
+                    if "nemotron-3.5-super-vl" in modelo
+                    else None
+                )
                 cajas = consultar_openai_compatible(
                     "https://openrouter.ai/api/v1/chat/completions",
                     OPENROUTER_KEY,
                     modelo,
                     img_b64,
                     extra_headers=or_headers,
-                    timeout=10,
+                    extra_payload=extra_body,
+                    timeout=12,
                 )
                 if cajas:
                     return cajas
