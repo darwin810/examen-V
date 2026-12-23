@@ -15,6 +15,7 @@ import ctypes
 import gc
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -406,6 +407,17 @@ def obtener_monitor_actual(sct: mss.mss) -> dict:
     return sct.monitors[1]
 
 
+def mover_y_clic_natural(x: int, y: int) -> None:
+    try:
+        ax, ay = pyautogui.position()
+        dist = math.hypot(x - ax, y - ay)
+        duracion = max(0.12, min(0.24, dist / 3500.0))
+        pyautogui.moveTo(x, y, duration=duracion, tween=pyautogui.easeOutQuad)
+        pyautogui.click()
+    except Exception:
+        pyautogui.click(x, y)
+
+
 def _ejecutar_resolucion() -> None:
     global ocupado
     img = None
@@ -421,9 +433,9 @@ def _ejecutar_resolucion() -> None:
             for idx, data in enumerate(cajas):
                 x = int(mon["left"] + ((data["xmin"] + data["xmax"]) / 2.0) / 1000.0 * mon["width"])
                 y = int(mon["top"] + ((data["ymin"] + data["ymax"]) / 2.0) / 1000.0 * mon["height"])
-                pyautogui.click(x, y)
+                mover_y_clic_natural(x, y)
                 if idx + 1 < len(cajas):
-                    time.sleep(0.12)
+                    time.sleep(0.10)
     except Exception:
         pass
     finally:
