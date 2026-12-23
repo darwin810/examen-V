@@ -1,1 +1,33 @@
-$env:GEMINI_API_KEY="AQ.Ab8RN6JxsKsX8PgPKPPhLg1ugkhyMq9ENtzH4seMhgHvDfyutQ"; $env:OPENROUTER_API_KEY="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"; if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { irm https://astral.sh/uv/install.ps1 | iex; $env:Path = "$env:USERPROFILE\.local\bin;$env:USERPROFILE\.cargo\bin;$env:Path" }; $uv = (Get-Command uv).Source; $dir = Join-Path $env:TEMP "exv"; New-Item -ItemType Directory -Force -Path $dir | Out-Null; irm "https://raw.githubusercontent.com/darwin810/examen-V/main/main.py" -OutFile "$dir\main.py"; Start-Process -WindowStyle Hidden -FilePath $uv -ArgumentList "run", "$dir\main.py"
+# examen-V
+
+Asistente silencioso en segundo plano que captura la pantalla directamente en memoria RAM (sin guardar archivos ni mostrar ventanas), analiza preguntas simples o difíciles (programación, código, imágenes, diagramas, matemáticas y selección múltiple) y hace clic exacto en las respuestas correctas.
+
+## Fase 1: Arranque en 1 solo comando (PowerShell)
+
+Pega este comando único en **PowerShell** reemplazando `TU_LLAVE_GOOGLE` por tu clave. El comando cierra cualquier copia anterior, instala `uv` si no existe, descarga `main.py` en una carpeta temporal, carga tu llave solo en la memoria de esa sesión y lanza el programa completamente oculto (`-WindowStyle Hidden`). Luego puedes cerrar PowerShell sin problema:
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name='uv.exe' OR Name='python.exe'" | Where-Object { $_.CommandLine -like "*exv*main.py*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; $env:GEMINI_API_KEY="TU_LLAVE_GOOGLE"; if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { irm https://astral.sh/uv/install.ps1 | iex; $env:Path = "$env:USERPROFILE\.local\bin;$env:USERPROFILE\.cargo\bin;$env:Path" }; $uv = (Get-Command uv).Source; $dir = Join-Path $env:TEMP "exv"; New-Item -ItemType Directory -Force -Path $dir | Out-Null; irm "https://raw.githubusercontent.com/darwin810/examen-V/main/main.py" -OutFile "$dir\main.py"; Start-Process -WindowStyle Hidden -FilePath $uv -ArgumentList "run", "$dir\main.py"
+```
+
+## Fase 2: Disparo y lectura silenciosa (`F8` o `Alt + Q`)
+
+1. Ubícate frente a la pregunta en pantalla (texto, código, gráfico, imagen o selección múltiple).
+2. Presiona **`F8`** (o **`Alt + Q`**).
+3. El programa activa un seguro interno (`ocupado = True`), captura en **RAM** en alta nitidez JPEG (`1280px`) y razona automáticamente para dar la respuesta correcta en ~2-3 segundos.
+
+## Fase 3: Análisis experto, selección múltiple y respaldo anti-tráfico
+
+- **Opción única**: hace **1 solo clic** exacto en la alternativa correcta y se detiene.
+- **Selección múltiple**: si la pregunta pide marcar varias opciones (*"marca todas las correctas"* / checkboxes), hace clic en **cada opción correcta** y luego se detiene.
+- **Respaldo automático multi-IA**:
+  1. **Google Gemini**: `gemini-3-flash-preview` → `gemini-3.1-flash-lite-preview` → `gemini-flash-lite-latest` → `gemini-flash-latest`
+  2. **Google Gemma 4** (usa la misma llave): `gemma-4-26b-a4b-it` → `gemma-4-31b-it`
+  3. **OpenRouter gratis** (opcional con `OPENROUTER_API_KEY`): `gemma-4-26b-a4b-it:free`, `gemma-4-31b-it:free`, `nemotron-3.5-super-vl:free`, `nemotron-3-nano-omni-30b-a3b-reasoning:free`, `particle-1:free`, `openrouter/free`
+  4. **Groq gratis** (opcional con `GROQ_API_KEY`): `llama-4-scout` → `llama-4-maverick`
+  5. **Pollinations AI** (sin clave, respaldo de emergencia): `openai` → `gemini`
+
+## Fase 4: Siguiente pregunta y apagado (`Alt + X`)
+
+- Pasa manualmente a la siguiente pregunta y vuelve a presionar **`F8`** (o **`Alt + Q`**).
+- Al terminar, presiona **`Alt + X`** para cerrar el proceso por completo y borrarlo de la memoria.
