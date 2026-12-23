@@ -48,19 +48,20 @@ GOOGLE_KEYS = [
 OPENROUTER_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 GROQ_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 
-# Cascada de modelos gratuitos y verificados (respaldo automático anti-tráfico)
+# Orden optimizado para máxima velocidad (<2.5s) y precisión
+# Tupla: (nombre_modelo, usar_json_schema, desactivar_thinking)
 MODELOS_GOOGLE = [
-    "gemini-flash-latest",
-    "gemini-3-flash-preview",
-    "gemini-3.1-flash-lite-preview",
-    "gemma-4-31b-it",
-    "gemma-4-26b-a4b-it",
-    "gemini-flash-lite-latest",
+    ("gemini-3-flash-preview", True, True),
+    ("gemini-3.1-flash-lite-preview", True, True),
+    ("gemini-flash-lite-latest", True, False),
+    ("gemma-4-26b-a4b-it", False, False),
+    ("gemma-4-31b-it", False, False),
+    ("gemini-flash-latest", True, True),
 ]
 
 MODELOS_OPENROUTER_GRATIS = [
-    "google/gemma-4-31b-it:free",
     "google/gemma-4-26b-a4b-it:free",
+    "google/gemma-4-31b-it:free",
     "nvidia/nemotron-3.5-super-vl:free",
     "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
     "particle-ai/particle-1:free",
@@ -78,15 +79,10 @@ MODELOS_POLLINATIONS_GRATIS = [
 ]
 
 PROMPT_EXPERTO = (
-    "Eres un experto multidisciplinario de élite (matemáticas, ciencias, programación, lógica, "
-    "derecho, idiomas, medicina, ingeniería y humanidades). Analiza con máxima precisión toda "
-    "la pantalla: lee el enunciado completo, gráficos, fórmulas, código y TODAS las alternativas "
-    "disponibles. Razona con rigor para determinar la ÚNICA respuesta correcta.\n"
-    "Luego ubica las coordenadas exactas (escala normalizada de 0 a 1000 en X e Y, donde 0,0 es "
-    "la esquina superior izquierda y 1000,1000 la inferior derecha) de la alternativa correcta "
-    "(preferiblemente sobre el botón de radio, casilla o texto clickeable de esa opción).\n"
-    "Responde ÚNICAMENTE con un JSON válido con este formato exacto:\n"
-    '{"xmin": 0, "ymin": 0, "xmax": 0, "ymax": 0}'
+    "Analiza la pregunta, imágenes, fórmulas y opciones en pantalla con precisión experta. "
+    "Elige la ÚNICA respuesta correcta y responde SOLO con el JSON de sus coordenadas "
+    "(escala 0 a 1000 sobre el botón/texto clickeable de la opción correcta): "
+    '{"xmin":0,"ymin":0,"xmax":0,"ymax":0}'
 )
 
 SCHEMA_GEMINI = {
@@ -99,6 +95,21 @@ SCHEMA_GEMINI = {
     },
     "required": ["xmin", "ymin", "xmax", "ymax"],
 }
+
+# Clientes persistentes (Keep-Alive) con timeout corto de 6s para evitar bloqueos
+CLIENTES_GOOGLE = []
+for _k in GOOGLE_KEYS:
+    try:
+        CLIENTES_GOOGLE.append(
+            genai.Client(
+                api_key=_k,
+                http_options=types.HttpOptions(api_version="v1beta", timeout=6000),
+            )
+        )
+    except Exception:
+        pass
+
+SESION_HTTP = requests.Session()
 
 ocupado_lock = threading.Lock()
 ocupado = False
@@ -168,18 +179,14 @@ def extraer_json(texto: str) -> dict | None:
     return None
 
 
-def preparar_imagen(img: Image.Image, max_ancho: int = 1280) -> Image.Image:
+def comprimir_jpeg(img: Image.Image, max_ancho: int = 1024, quality: int = 70) -> bytes:
     if img.width > max_ancho:
         ratio = max_ancho / img.width
         nuevo_alto = max(1, int(img.height * ratio))
-        return img.resize((max_ancho, nuevo_alto), Image.Resampling.LANCZOS)
-    return img
-
-
-def img_a_base64(img: Image.Image, quality: int = 82) -> str:
+        img = img.resize((max_ancho, nuevo_alto), Image.Resampling.BILINEAR)
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=quality, optimize=True)
-    return base64.b64encode(buf.getvalue()).decode("utf-8")
+    img.save(buf, format="JPEG", quality=quality)
+    return buf.getvalue()
 
 
 def consultar_openai_compatible(
@@ -188,7 +195,7 @@ def consultar_openai_compatible(
     modelo: str,
     img_b64: str,
     extra_headers: dict | None = None,
-    timeout: int = 25,
+    timeout: int = 7,
 ) -> dict | None:
     headers = {"Content-Type": "application/json"}
     if api_key:
@@ -198,7 +205,7 @@ def consultar_openai_compatible(
 
     payload = {
         "model": modelo,
-        "temperature": 0.1,
+        "temperature": 0.0,
         "messages": [
             {
                 "role": "user",
@@ -212,40 +219,31 @@ def consultar_openai_compatible(
             }
         ],
     }
-    r = requests.post(url, headers=headers, json=payload, timeout=timeout)
+    r = SESION_HTTP.post(url, headers=headers, json=payload, timeout=timeout)
     r.raise_for_status()
     content = r.json()["choices"][0]["message"]["content"]
     return extraer_json(content)
 
 
 def consultar_ia(img: Image.Image) -> dict | None:
-    img_opt = preparar_imagen(img, max_ancho=1280)
+    jpeg_bytes = comprimir_jpeg(img, max_ancho=1024, quality=70)
+    img_part = types.Part.from_bytes(data=jpeg_bytes, mime_type="image/jpeg")
 
-    # 1. Google AI Studio (Gemini Flash + Gemma 4)
-    for key in GOOGLE_KEYS:
-        try:
-            client = genai.Client(
-                api_key=key,
-                http_options=types.HttpOptions(api_version="v1beta"),
-            )
-        except Exception:
-            continue
-
-        for modelo in MODELOS_GOOGLE:
+    # 1. Google AI Studio ultra rápido (~2s con JPEG ligero y sin thinking)
+    for client in CLIENTES_GOOGLE:
+        for modelo, usar_schema, sin_thinking in MODELOS_GOOGLE:
             try:
-                if modelo.startswith("gemini"):
-                    config = types.GenerateContentConfig(
-                        temperature=0.1,
-                        response_mime_type="application/json",
-                        response_schema=SCHEMA_GEMINI,
-                    )
-                else:
-                    config = types.GenerateContentConfig(temperature=0.1)
+                cfg_kwargs = {"temperature": 0.0}
+                if usar_schema:
+                    cfg_kwargs["response_mime_type"] = "application/json"
+                    cfg_kwargs["response_schema"] = SCHEMA_GEMINI
+                if sin_thinking:
+                    cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
 
                 res = client.models.generate_content(
                     model=modelo,
-                    contents=[img_opt, PROMPT_EXPERTO],
-                    config=config,
+                    contents=[img_part, PROMPT_EXPERTO],
+                    config=types.GenerateContentConfig(**cfg_kwargs),
                 )
                 data = extraer_json(res.text)
                 if data:
@@ -253,9 +251,9 @@ def consultar_ia(img: Image.Image) -> dict | None:
             except Exception:
                 continue
 
-    img_b64 = img_a_base64(img_opt, quality=82)
+    img_b64 = base64.b64encode(jpeg_bytes).decode("utf-8")
 
-    # 2. OpenRouter gratuito (Gemma 4, Nemotron VL, Particle, Free Router)
+    # 2. OpenRouter gratuito
     if OPENROUTER_KEY:
         or_headers = {
             "HTTP-Referer": "https://localhost",
@@ -269,7 +267,7 @@ def consultar_ia(img: Image.Image) -> dict | None:
                     modelo,
                     img_b64,
                     extra_headers=or_headers,
-                    timeout=25,
+                    timeout=7,
                 )
                 if data:
                     return data
@@ -285,7 +283,7 @@ def consultar_ia(img: Image.Image) -> dict | None:
                     GROQ_KEY,
                     modelo,
                     img_b64,
-                    timeout=20,
+                    timeout=7,
                 )
                 if data:
                     return data
@@ -293,8 +291,8 @@ def consultar_ia(img: Image.Image) -> dict | None:
                 continue
 
     # 4. Pollinations AI (respaldo gratuito sin clave)
-    img_compacta = preparar_imagen(img, max_ancho=640)
-    img_b64_small = img_a_base64(img_compacta, quality=50)
+    small_bytes = comprimir_jpeg(img, max_ancho=640, quality=50)
+    img_b64_small = base64.b64encode(small_bytes).decode("utf-8")
     if len(img_b64_small) < 14000:
         for modelo in MODELOS_POLLINATIONS_GRATIS:
             try:
@@ -303,7 +301,7 @@ def consultar_ia(img: Image.Image) -> dict | None:
                     None,
                     modelo,
                     img_b64_small,
-                    timeout=20,
+                    timeout=8,
                 )
                 if data:
                     return data
@@ -345,7 +343,6 @@ def _ejecutar_resolucion() -> None:
     except Exception:
         pass
     finally:
-        # Liberar imagen de la RAM y quitar el seguro
         img = None
         raw = None
         gc.collect()
@@ -365,6 +362,7 @@ def resolver() -> None:
 def main() -> None:
     keyboard.add_hotkey("alt+q", resolver)
     keyboard.add_hotkey("alt+t", resolver)
+    keyboard.add_hotkey("f8", resolver)
     keyboard.wait("alt+x")
     sys.exit(0)
 
