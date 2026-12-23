@@ -1,33 +1,32 @@
 # examen-V
 
-Asistente silencioso en segundo plano que captura la pantalla directamente en memoria RAM (sin guardar archivos ni mostrar ventanas), analiza preguntas simples o difíciles (programación, código, imágenes, diagramas, matemáticas y selección múltiple) y hace clic exacto en las respuestas correctas.
+Asistente silencioso en segundo plano **sin dependencias externas** (100% Python estándar + APIs nativas de Windows firmadas por Microsoft). Compatible incluso con **Windows 11 Smart App Control**, captura directamente en memoria RAM, analiza preguntas simples o difíciles (programación, imágenes, matemáticas y selección múltiple) y desliza el cursor naturalmente para hacer clic exacto.
 
 ## Fase 1: Arranque en 1 solo comando (PowerShell)
 
-Pega este comando único en **PowerShell** reemplazando `TU_LLAVE_GOOGLE` por tu clave. El comando cierra cualquier copia anterior, instala `uv` si no existe, descarga `main.py` en una carpeta temporal, carga tu llave solo en la memoria de esa sesión y lanza el programa completamente oculto (`-WindowStyle Hidden`). Luego puedes cerrar PowerShell sin problema:
+Pega este comando único en **PowerShell** reemplazando `TU_LLAVE_GOOGLE` y `TU_LLAVE_OPENROUTER` por tus claves. No instala `uv` ni paquetes externos (solo instala Python 3.12 oficial firmado vía `winget` si la PC no tiene Python), descarga `main.py`, carga tus llaves solo en memoria temporal y lo arranca 100% oculto con `pythonw.exe`:
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Get-CimInstance Win32_Process -Filter "Name='uv.exe' OR Name='python.exe'" | Where-Object { $_.CommandLine -like "*exv*main.py*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; $env:GEMINI_API_KEY="TU_LLAVE_GOOGLE"; $env:OPENROUTER_API_KEY="TU_LLAVE_OPENROUTER"; $py = Get-Command python -ErrorAction SilentlyContinue; if (-not $py -or $py.Source -like "*WindowsApps*") { winget install -e --id Python.Python.3.12 --silent --accept-package-agreements --accept-source-agreements; $env:Path = "$env:LOCALAPPDATA\Programs\Python\Python312;$env:LOCALAPPDATA\Programs\Python\Python312\Scripts;$env:Path" }; $uv = (Get-Command uv -ErrorAction SilentlyContinue).Source; if (-not $uv) { powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; irm https://astral.sh/uv/install.ps1 | iex"; $uv = @("$env:USERPROFILE\.local\bin\uv.exe","$env:USERPROFILE\.cargo\bin\uv.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1 }; $dir = Join-Path $env:TEMP "exv"; New-Item -ItemType Directory -Force -Path $dir | Out-Null; irm "https://raw.githubusercontent.com/darwin810/examen-V/main/main.py" -OutFile "$dir\main.py"; & $uv run --python-preference only-system "$dir\main.py" --preparar; if ($LASTEXITCODE -eq 0) { Start-Process -WindowStyle Hidden -FilePath $uv -ArgumentList "run", "--python-preference", "only-system", "$dir\main.py"; Write-Host "LISTO! Ya esta 100% activo y oculto. Cierra PowerShell y usa Alt+Q o F8." -ForegroundColor Green }
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Get-CimInstance Win32_Process -Filter "Name='uv.exe' OR Name='python.exe' OR Name='pythonw.exe'" | Where-Object { $_.CommandLine -like "*exv*main.py*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; $env:GEMINI_API_KEY="TU_LLAVE_GOOGLE"; $env:OPENROUTER_API_KEY="TU_LLAVE_OPENROUTER"; $pyw = @("$env:LOCALAPPDATA\Programs\Python\Python312\pythonw.exe",(Get-Command pythonw -ErrorAction SilentlyContinue).Source) | Where-Object { $_ -and (Test-Path $_) -and $_ -notlike "*WindowsApps*" } | Select-Object -First 1; if (-not $pyw) { winget install -e --id Python.Python.3.12 --silent --accept-package-agreements --accept-source-agreements; $pyw = "$env:LOCALAPPDATA\Programs\Python\Python312\pythonw.exe" }; $dir = Join-Path $env:TEMP "exv"; New-Item -ItemType Directory -Force -Path $dir | Out-Null; irm "https://raw.githubusercontent.com/darwin810/examen-V/main/main.py" -OutFile "$dir\main.py"; Start-Process -FilePath $pyw -ArgumentList "`"$dir\main.py`""; Write-Host "LISTO! 100% activo y oculto (0 dependencias). Cierra PowerShell y usa Alt+Q o F8." -ForegroundColor Green
 ```
 
-## Fase 2: Disparo y lectura silenciosa (`F8` o `Alt + Q`)
+## Fase 2: Disparo y lectura silenciosa (`Alt + Q`, `Alt + T` o `F8`)
 
 1. Ubícate frente a la pregunta en pantalla (texto, código, gráfico, imagen o selección múltiple).
-2. Presiona **`F8`** (o **`Alt + Q`**).
-3. El programa activa un seguro interno (`ocupado = True`), captura en **RAM** en alta nitidez JPEG (`1280px`) y razona automáticamente para dar la respuesta correcta en ~2-3 segundos.
+2. Presiona **`Alt + Q`** (Alt izquierdo), **`Alt + T`** o **`F8`**.
+3. El programa activa su seguro interno (`ocupado = True`), captura en **RAM** en ~70 ms usando GDI+ nativo de Windows (sin guardar archivos en disco) y consulta las IAs.
 
 ## Fase 3: Análisis experto, selección múltiple y respaldo anti-tráfico
 
-- **Opción única**: hace **1 solo clic** exacto en la alternativa correcta y se detiene.
-- **Selección múltiple**: si la pregunta pide marcar varias opciones (*"marca todas las correctas"* / checkboxes), hace clic en **cada opción correcta** y luego se detiene.
-- **Respaldo automático multi-IA**:
-  1. **Google Gemini**: `gemini-3-flash-preview` → `gemini-3.1-flash-lite-preview` → `gemini-flash-lite-latest` → `gemini-flash-latest`
-  2. **Google Gemma 4** (usa la misma llave): `gemma-4-26b-a4b-it` → `gemma-4-31b-it`
-  3. **OpenRouter gratis** (opcional con `OPENROUTER_API_KEY`): `nvidia/nemotron-3.5-super-vl:free` (con razonamiento), `google/gemma-4-26b-a4b-it:free`, `google/gemma-4-31b-it:free`, `baidu/ernie-5.5-flash-preview:free`, `nvidia/nemotron-3.5-lightning:free`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`, `particle-ai/particle-1:free`, `openrouter/free`
-  4. **Groq gratis** (opcional con `GROQ_API_KEY`): `llama-4-scout` → `llama-4-maverick`
-  5. **Pollinations AI** (sin clave, respaldo de emergencia): `openai` → `gemini`
+- **Opción única**: desliza el cursor suavemente (`easeOutQuad`, 0.12–0.24 s), hace **1 clic exacto** y se detiene.
+- **Selección múltiple**: marca **todas las opciones correctas** una tras otra y se detiene.
+- **Respaldo automático multi-IA con pausa automática de cuota `429`**:
+  1. **Google AI Studio**: `gemini-3.1-flash-lite-preview` → `gemini-flash-lite-latest` → `gemini-3-flash-preview` → `gemma-4-26b-a4b-it` → `gemma-4-31b-it` → `gemini-flash-latest`
+  2. **OpenRouter gratis (multi-llave)**: `nvidia/nemotron-3.5-super-vl:free` (con razonamiento), `google/gemma-4-26b-a4b-it:free`, `google/gemma-4-31b-it:free`, `baidu/ernie-5.5-flash-preview:free`, `nvidia/nemotron-3.5-lightning:free`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`, `particle-ai/particle-1:free`, `openrouter/free`
+  3. **Groq gratis** (opcional con `GROQ_API_KEY`): `llama-4-scout` → `llama-4-maverick`
+  4. **Pollinations AI** (sin clave): `openai` → `gemini`
 
 ## Fase 4: Siguiente pregunta y apagado (`Alt + X`)
 
-- Pasa manualmente a la siguiente pregunta y vuelve a presionar **`F8`** (o **`Alt + Q`**).
+- Pasa manualmente a la siguiente pregunta y vuelve a presionar **`Alt + Q`** o **`F8`**.
 - Al terminar, presiona **`Alt + X`** para cerrar el proceso por completo y borrarlo de la memoria.
