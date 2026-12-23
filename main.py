@@ -57,15 +57,15 @@ GROQ_KEYS = [
     if k.strip()
 ]
 
-# Orden optimizado: rapidez (~3s) + razonamiento experto (programación, imágenes, matemáticas)
+# Orden ultra rápido (~0.9s - 1.5s) con razonamiento ligero y precisión en programación/imágenes
 # Tupla: (nombre_modelo, usar_json_schema, thinking_budget_o_None)
 MODELOS_GOOGLE = [
-    ("gemini-3-flash-preview", True, 512),
-    ("gemini-3.1-flash-lite-preview", True, 512),
+    ("gemini-3.1-flash-lite-preview", True, 128),
     ("gemini-flash-lite-latest", True, None),
+    ("gemini-3-flash-preview", True, 128),
     ("gemma-4-26b-a4b-it", False, None),
     ("gemma-4-31b-it", False, None),
-    ("gemini-flash-latest", True, 512),
+    ("gemini-flash-latest", True, 128),
 ]
 
 MODELOS_OPENROUTER_GRATIS = [
@@ -90,14 +90,11 @@ MODELOS_POLLINATIONS_GRATIS = [
 ]
 
 PROMPT_EXPERTO = (
-    "Eres un experto en programación, matemáticas, lógica, ciencias e interpretación de imágenes "
-    "y diagramas. Lee con máxima atención la pregunta, código, gráficos y TODAS las alternativas "
-    "en pantalla y razona paso a paso internamente antes de responder.\n"
-    "- Si es de opción única (una sola respuesta / botón de radio), devuelve SOLO 1 caja en 'cajas'.\n"
-    "- Si es de selección múltiple (casillas/checkboxes o pide 'marca todas las correctas'), "
-    "devuelve TODAS las cajas correctas en 'cajas'.\n"
-    "Coordenadas normalizadas de 0 a 1000 sobre el botón, casilla o texto clickeable de cada opción correcta.\n"
-    'Responde ÚNICAMENTE con JSON válido: {"cajas":[{"xmin":0,"ymin":0,"xmax":0,"ymax":0}]}'
+    "Experto en programación, matemáticas, imágenes y lógica. "
+    "Lee toda la pregunta, código y alternativas en pantalla. "
+    "Devuelve 1 caja si es opción única, o TODAS las cajas correctas si es selección múltiple. "
+    "Coordenadas 0-1000 sobre el botón/casilla/texto clickeable de cada opción correcta. "
+    'SOLO JSON: {"cajas":[{"xmin":0,"ymin":0,"xmax":0,"ymax":0}]}'
 )
 
 SCHEMA_GEMINI = {
@@ -120,23 +117,41 @@ SCHEMA_GEMINI = {
     "required": ["cajas"],
 }
 
-# Clientes persistentes (Keep-Alive) con timeout de 15s (Google exige mínimo 10s)
+# Clientes persistentes (Keep-Alive), sin reintentos lentos (attempts=1) para saltar en 0.2s si hay 429
 CLIENTES_GOOGLE = []
 for _k in GOOGLE_KEYS:
     try:
-        CLIENTES_GOOGLE.append(
-            genai.Client(
-                api_key=_k,
-                http_options=types.HttpOptions(api_version="v1beta", timeout=15000),
+        try:
+            _http_opts = types.HttpOptions(
+                api_version="v1beta",
+                timeout=12000,
+                retry_options=types.HttpRetryOptions(attempts=1),
             )
-        )
+        except Exception:
+            _http_opts = types.HttpOptions(api_version="v1beta", timeout=12000)
+        CLIENTES_GOOGLE.append(genai.Client(api_key=_k, http_options=_http_opts))
     except Exception:
         pass
 
 SESION_HTTP = requests.Session()
 
+# Memoria temporal en RAM de modelos en pausa (evita reintentar modelos con cuota 429 agotada)
+EN_PAUSA_HASTA: dict[str, float] = {}
+
 ocupado_lock = threading.Lock()
 ocupado = False
+
+
+def esta_en_pausa(clave: str) -> bool:
+    return time.monotonic() < EN_PAUSA_HASTA.get(clave, 0.0)
+
+
+def pausar_si_cuota(clave: str, err: Exception) -> None:
+    msg = str(err)
+    if "429" in msg or "RESOURCE_EXHAUSTED" in msg or "401" in msg or "UNAUTHENTICATED" in msg:
+        EN_PAUSA_HASTA[clave] = time.monotonic() + 300.0
+    elif "503" in msg or "UNAVAILABLE" in msg:
+        EN_PAUSA_HASTA[clave] = time.monotonic() + 45.0
 
 
 def validar_caja(data: dict) -> dict | None:
@@ -221,7 +236,7 @@ def extraer_cajas(texto: str) -> list[dict] | None:
     return None
 
 
-def comprimir_jpeg(img: Image.Image, max_ancho: int = 1280, quality: int = 78) -> bytes:
+def comprimir_jpeg(img: Image.Image, max_ancho: int = 960, quality: int = 68) -> bytes:
     if img.width > max_ancho:
         ratio = max_ancho / img.width
         nuevo_alto = max(1, int(img.height * ratio))
@@ -238,7 +253,7 @@ def consultar_openai_compatible(
     img_b64: str,
     extra_headers: dict | None = None,
     extra_payload: dict | None = None,
-    timeout: int = 10,
+    timeout: int = 8,
 ) -> list[dict] | None:
     headers = {"Content-Type": "application/json"}
     if api_key:
@@ -271,12 +286,15 @@ def consultar_openai_compatible(
 
 
 def consultar_ia(img: Image.Image) -> list[dict] | None:
-    jpeg_bytes = comprimir_jpeg(img, max_ancho=1280, quality=78)
+    jpeg_bytes = comprimir_jpeg(img, max_ancho=960, quality=68)
     img_part = types.Part.from_bytes(data=jpeg_bytes, mime_type="image/jpeg")
 
-    # 1. Google AI Studio (rápido + razonamiento experto en programación/imágenes/matemáticas)
-    for client in CLIENTES_GOOGLE:
+    # 1. Google AI Studio ultra rápido (~0.9s - 1.5s)
+    for idx_c, client in enumerate(CLIENTES_GOOGLE):
         for modelo, usar_schema, thinking_budget in MODELOS_GOOGLE:
+            clave_pausa = f"g:{idx_c}:{modelo}"
+            if esta_en_pausa(clave_pausa):
+                continue
             try:
                 cfg_kwargs = {"temperature": 0.0}
                 if usar_schema:
@@ -295,7 +313,8 @@ def consultar_ia(img: Image.Image) -> list[dict] | None:
                 cajas = extraer_cajas(res.text)
                 if cajas:
                     return cajas
-            except Exception:
+            except Exception as e:
+                pausar_si_cuota(clave_pausa, e)
                 continue
 
     img_b64 = base64.b64encode(jpeg_bytes).decode("utf-8")
@@ -306,8 +325,11 @@ def consultar_ia(img: Image.Image) -> list[dict] | None:
             "HTTP-Referer": "https://localhost",
             "X-Title": "ExamenV",
         }
-        for or_key in OPENROUTER_KEYS:
+        for idx_k, or_key in enumerate(OPENROUTER_KEYS):
             for modelo in MODELOS_OPENROUTER_GRATIS:
+                clave_pausa = f"or:{idx_k}:{modelo}"
+                if esta_en_pausa(clave_pausa):
+                    continue
                 try:
                     extra_body = (
                         {"reasoning": {"enabled": True}}
@@ -321,27 +343,32 @@ def consultar_ia(img: Image.Image) -> list[dict] | None:
                         img_b64,
                         extra_headers=or_headers,
                         extra_payload=extra_body,
-                        timeout=12,
+                        timeout=8,
                     )
                     if cajas:
                         return cajas
-                except Exception:
+                except Exception as e:
+                    pausar_si_cuota(clave_pausa, e)
                     continue
 
     # 3. Groq gratuito (si se provee GROQ_API_KEY; soporta varias llaves)
-    for groq_key in GROQ_KEYS:
+    for idx_g, groq_key in enumerate(GROQ_KEYS):
         for modelo in MODELOS_GROQ_GRATIS:
+            clave_pausa = f"gq:{idx_g}:{modelo}"
+            if esta_en_pausa(clave_pausa):
+                continue
             try:
                 cajas = consultar_openai_compatible(
                     "https://api.groq.com/openai/v1/chat/completions",
                     groq_key,
                     modelo,
                     img_b64,
-                    timeout=10,
+                    timeout=8,
                 )
                 if cajas:
                     return cajas
-            except Exception:
+            except Exception as e:
+                pausar_si_cuota(clave_pausa, e)
                 continue
 
     # 4. Pollinations AI (respaldo gratuito sin clave)
@@ -355,7 +382,7 @@ def consultar_ia(img: Image.Image) -> list[dict] | None:
                     None,
                     modelo,
                     img_b64_small,
-                    timeout=10,
+                    timeout=8,
                 )
                 if cajas:
                     return cajas
@@ -396,7 +423,7 @@ def _ejecutar_resolucion() -> None:
                 y = int(mon["top"] + ((data["ymin"] + data["ymax"]) / 2.0) / 1000.0 * mon["height"])
                 pyautogui.click(x, y)
                 if idx + 1 < len(cajas):
-                    time.sleep(0.15)
+                    time.sleep(0.12)
     except Exception:
         pass
     finally:
