@@ -40,14 +40,22 @@ except Exception:
 pyautogui.FAILSAFE = False
 pyautogui.PAUSE = 0
 
-# Llaves cargadas únicamente desde la memoria temporal de la sesión
+# Llaves cargadas únicamente desde la memoria temporal de la sesión (soporta varias separadas por coma)
 GOOGLE_KEYS = [
     k.strip()
     for k in os.environ.get("GEMINI_API_KEY", "").split(",")
     if k.strip()
 ]
-OPENROUTER_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
-GROQ_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+OPENROUTER_KEYS = [
+    k.strip()
+    for k in os.environ.get("OPENROUTER_API_KEY", "").split(",")
+    if k.strip()
+]
+GROQ_KEYS = [
+    k.strip()
+    for k in os.environ.get("GROQ_API_KEY", "").split(",")
+    if k.strip()
+]
 
 # Orden optimizado: rapidez (~3s) + razonamiento experto (programación, imágenes, matemáticas)
 # Tupla: (nombre_modelo, usar_json_schema, thinking_budget_o_None)
@@ -292,40 +300,41 @@ def consultar_ia(img: Image.Image) -> list[dict] | None:
 
     img_b64 = base64.b64encode(jpeg_bytes).decode("utf-8")
 
-    # 2. OpenRouter gratuito
-    if OPENROUTER_KEY:
+    # 2. OpenRouter gratuito (rotación automática entre todas las llaves disponibles)
+    if OPENROUTER_KEYS:
         or_headers = {
             "HTTP-Referer": "https://localhost",
             "X-Title": "ExamenV",
         }
-        for modelo in MODELOS_OPENROUTER_GRATIS:
-            try:
-                extra_body = (
-                    {"reasoning": {"enabled": True}}
-                    if "nemotron-3.5-super-vl" in modelo
-                    else None
-                )
-                cajas = consultar_openai_compatible(
-                    "https://openrouter.ai/api/v1/chat/completions",
-                    OPENROUTER_KEY,
-                    modelo,
-                    img_b64,
-                    extra_headers=or_headers,
-                    extra_payload=extra_body,
-                    timeout=12,
-                )
-                if cajas:
-                    return cajas
-            except Exception:
-                continue
+        for or_key in OPENROUTER_KEYS:
+            for modelo in MODELOS_OPENROUTER_GRATIS:
+                try:
+                    extra_body = (
+                        {"reasoning": {"enabled": True}}
+                        if "nemotron-3.5-super-vl" in modelo
+                        else None
+                    )
+                    cajas = consultar_openai_compatible(
+                        "https://openrouter.ai/api/v1/chat/completions",
+                        or_key,
+                        modelo,
+                        img_b64,
+                        extra_headers=or_headers,
+                        extra_payload=extra_body,
+                        timeout=12,
+                    )
+                    if cajas:
+                        return cajas
+                except Exception:
+                    continue
 
-    # 3. Groq gratuito (si se provee GROQ_API_KEY)
-    if GROQ_KEY:
+    # 3. Groq gratuito (si se provee GROQ_API_KEY; soporta varias llaves)
+    for groq_key in GROQ_KEYS:
         for modelo in MODELOS_GROQ_GRATIS:
             try:
                 cajas = consultar_openai_compatible(
                     "https://api.groq.com/openai/v1/chat/completions",
-                    GROQ_KEY,
+                    groq_key,
                     modelo,
                     img_b64,
                     timeout=10,
