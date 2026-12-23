@@ -18,7 +18,7 @@ $env:GEMINI_API_KEY="TU_LLAVE_GOOGLE"; $env:OPENROUTER_API_KEY="TU_LLAVE_OPENROU
 
 ## Fase 3: Análisis ultra rápido con respaldo anti-tráfico y clic automático
 
-Cada modelo tiene límite de espera corto (6 s) para saltar al instante si hay tráfico:
+Cada modelo tiene límite de espera corto (12 s) para saltar al instante si hay tráfico:
 
 1. **Google AI Studio (modo instantáneo)**: `gemini-3-flash-preview` → `gemini-3.1-flash-lite-preview` → `gemini-flash-lite-latest` → `gemma-4-26b-a4b-it` → `gemma-4-31b-it` → `gemini-flash-latest`
 2. **OpenRouter (gratis)**: `google/gemma-4-26b-a4b-it:free` → `google/gemma-4-31b-it:free` → `nvidia/nemotron-3.5-super-vl:free` → `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` → `particle-ai/particle-1:free` → `openrouter/free`

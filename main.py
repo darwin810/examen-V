@@ -96,14 +96,14 @@ SCHEMA_GEMINI = {
     "required": ["xmin", "ymin", "xmax", "ymax"],
 }
 
-# Clientes persistentes (Keep-Alive) con timeout corto de 6s para evitar bloqueos
+# Clientes persistentes (Keep-Alive) con timeout de 12s (Google exige mínimo 10s)
 CLIENTES_GOOGLE = []
 for _k in GOOGLE_KEYS:
     try:
         CLIENTES_GOOGLE.append(
             genai.Client(
                 api_key=_k,
-                http_options=types.HttpOptions(api_version="v1beta", timeout=6000),
+                http_options=types.HttpOptions(api_version="v1beta", timeout=12000),
             )
         )
     except Exception:
