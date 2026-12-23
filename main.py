@@ -456,6 +456,8 @@ def resolver() -> None:
 
 
 def main() -> None:
+    if "--preparar" in sys.argv:
+        sys.exit(0)
     keyboard.add_hotkey("f8", resolver)
     keyboard.add_hotkey("alt+q", resolver)
     keyboard.add_hotkey("alt+t", resolver)
